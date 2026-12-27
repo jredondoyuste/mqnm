@@ -125,6 +125,34 @@ def test_population_counting():
     assert P.n_detected(rho, ent).tolist() == [2, 0, 0]  # at its own rho; retrograde and silent events count 0
 
 
+def test_sxs_strain_ends_at_last_sample(tmp_path, monkeypatch):
+    import sys
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from mqnm import Settings, injection
+
+    def interpolate(t):
+        np.testing.assert_array_equal(t, [4.0, 4.375, 4.75, 5.125])
+        return SimpleNamespace(index=h.index, data=np.ones((len(t), 1)))
+
+    h = SimpleNamespace(t=np.array([2.0, 4.0, 5.125]), data=np.array([[0.0], [1.0], [0.2]]),
+                        index=lambda l, m: 0, interpolate=interpolate)
+    md = dict(remnant_mass=0.75, remnant_dimensionless_spin=[0, 0, 0.7], reference_mass_ratio=2.0,
+              reference_dimensionless_spin1=[0, 0, 0], reference_dimensionless_spin2=[0, 0, 0])
+    monkeypatch.setitem(sys.modules, "sxs", SimpleNamespace(Simulations=SimpleNamespace(load=lambda **kw: None),
+                        load=lambda *a, **kw: SimpleNamespace(h=h, metadata=md)))
+    strain = injection.sxs_strain(202, tmp_path, l_max=2, dt=0.5, t_end=3.0)
+    assert strain.t[-1] == 1.5
+    st = Settings(t0=0.5, duration=2.0, dt=0.5, l_max=2, n_max=0, rho_window=(0.5, 2.0, 0.5))
+    with pytest.warns(UserWarning, match="0202"):
+        run = injection.inject(strain, settings=st, seed=1)
+    ref = injection.inject(strain, settings=replace(st, duration=1.5), seed=1)
+    assert run["n_samples"] == 3 and run["rho1"] == ref["rho1"]
+    np.testing.assert_array_equal(run["noise_mean"], ref["noise_mean"])
+    with pytest.raises(ValueError, match="window"):
+        injection.inject(strain, settings=replace(st, t0=2.0))
+
+
 def test_injection_readings():
     """Realized ln B: the exact noise average equals the mean over many noise draws, and prior draws give E[z^2] =
     sum lambda (z^2 = 2 ln B + sum ln(1 + lambda))."""

@@ -18,7 +18,7 @@ z^2 = sum_j lambda_j chi^2_1, so Pr(ln B <= b) is exact (`cdf_lnB`); prior draws
 
 NR strain. SXS runs are read with the `sxs` package (optional dependency `mqnm[nr]`): t = 0 at the peak of |h_22|,
 times in M_f, amplitudes r h / M (M the initial total mass), m > 0 harmonics with l <= 8; m < 0 follow by equatorial
-symmetry. A local cache keeps one .npz per run. `SXS_RUNS` is the paper's list (data/nr/), `select_sxs` rebuilds it.
+symmetry. The cache is keyed by run and grid. `SXS_RUNS` is the paper's list (data/nr/), `select_sxs` rebuilds it.
 
 NR amplitudes (paper App. A, Fig. 8). `jaxqualin` reads the QNM amplitudes that jaxqualin fits to 516 SXS runs (Cheung et
 al., arXiv:2310.04489; data/jaxqualin/), at the peak of |h_22|, in r h / M; `coverage` gives, per mode, the fraction of
@@ -27,6 +27,7 @@ runs whose amplitude lies inside the central 95% of the run's own prior (|C|^2 /
 
 import csv
 import os
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -54,6 +55,7 @@ class Strain:
     chi_f: float     # the remnant spin: sets the QNM frequencies
     t: np.ndarray
     h: dict          # (l, m) -> complex array on t
+    truncated: bool = False  # the NR waveform ended before the requested grid did
 
     def observed(self, iota: float, phi: float) -> np.ndarray:
         """h = h_+ - i h_x at (iota, phi), with h_{l,-m} = (-1)^l conj(h_lm)."""
@@ -66,14 +68,16 @@ def nr_cache() -> Path:
 
 
 def sxs_strain(sxs_id, cache=None, l_max=8, dt=0.1, t_end=120.0) -> Strain:
-    """SXS:BBH:<sxs_id>, from the cache (<cache>/<id>.npz) or downloaded and cached."""
+    """SXS:BBH:<sxs_id>, sampled up to t_end or the last available NR sample, whichever comes first."""
     sid = f"{int(sxs_id):04d}"
-    path = Path(cache or nr_cache()) / f"{sid}.npz"
+    # Legacy <id>.npz files can contain extrapolated samples with no record of the original end time.
+    path = Path(cache or nr_cache()) / f"{sid}_l{l_max}_dt{dt}_t{t_end}.npz"
     if not path.exists():
         _download(sid, path, l_max, dt, t_end)
     z = np.load(path)
     h = {(int(l), int(m)): z["h"][k] for k, (l, m) in enumerate(z["lm"])}
-    return Strain(sid, Binary(float(z["q"]), float(z["chi1"]), float(z["chi2"])), float(z["chi_f"]), z["t"], h)
+    return Strain(sid, Binary(float(z["q"]), float(z["chi1"]), float(z["chi2"])), float(z["chi_f"]), z["t"], h,
+                  truncated=bool(z["truncated"]))
 
 
 def _download(sid, path, l_max, dt, t_end):
@@ -84,10 +88,13 @@ def _download(sid, path, l_max, dt, t_end):
     m_rem = md["remnant_mass"]
     t_peak = h.t[np.argmax(np.abs(h.data[:, h.index(2, 2)]))]
     t = np.arange(0, t_end, dt)
-    h = h.interpolate(t_peak + m_rem * t)
+    t_sxs = t_peak + m_rem * t
+    keep = t_sxs <= h.t[-1]
+    h = h.interpolate(t_sxs[keep])
     lm = [(l, m) for l in range(2, l_max + 1) for m in range(1, l + 1)]
     path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(path, t=t, lm=np.array(lm), h=np.array([h.data[:, h.index(l, m)] for l, m in lm]),
+    np.savez(path, t=t[keep], truncated=not keep.all(), lm=np.array(lm),
+             h=np.array([h.data[:, h.index(l, m)] for l, m in lm]),
              chi_f=md["remnant_dimensionless_spin"][2], M_rem=m_rem, q=md["reference_mass_ratio"],
              chi1=md["reference_dimensionless_spin1"][2], chi2=md["reference_dimensionless_spin2"][2])
 
@@ -208,6 +215,7 @@ def inject(strain: Strain, network="ET-D", prior="pn", settings=Settings(), rhos
     220 (prior width, QNMs at strain.chi_f). Returns arrays over (rho, mode): lam, E (expected ln B), clean (realized,
     noise-free), noise (n_noise draws), noise_mean (exact noise average); the control: ctrl_pit and fail_pit, the
     prior-predictive CDF of ln B for n_ctrl prior draws (uniform) and for draws at fail_factor times the width (not).
+    If the NR waveform ends early, the fit stops at the last available sample. n_samples records the fitted length.
     """
     rng = np.random.default_rng(seed)
     net = _network(network)
@@ -221,17 +229,27 @@ def inject(strain: Strain, network="ET-D", prior="pn", settings=Settings(), rhos
                             st.m_f_det)
         return G, detection.problem(G, N, design.real_covariance(widths))
 
+    times = design.TimeGrid(st.t0, st.duration, st.dt).times
+    if len(strain.t) < 2 or not len(times):
+        raise ValueError(f"{strain.name}: insufficient samples for the analysis window")
+    i0 = int(round((st.t0 - strain.t[0]) / (strain.t[1] - strain.t[0])))
+    n = min(len(times), len(strain.t) - i0)
+    if i0 < 0 or n <= 0 or (n < len(times) and not strain.truncated):
+        raise ValueError(f"{strain.name}: analysis window outside the strain")
+    if not np.allclose(strain.t[i0:i0 + n], times[:n]):
+        raise ValueError("the analysis window is not on the strain's time grid")
+    if n < len(times):
+        warnings.warn(f"SXS:BBH:{strain.name} ends at {times[n - 1]:g} M_f on this grid. "
+                      f"Using {n} of {len(times)} samples.", stacklevel=2)
+
+    # Keep the reference SNR fixed when the NR data shorten the fit.
     _, pb1 = problem(lab220, pr.widths(strain.binary, lab220), *st.rho_window)
     rho1 = float(np.sqrt(np.sum(pb1.s ** 2)))
     widths = pr.widths(strain.binary, labels)
-    G, pb = problem(labels, widths / rho1, st.t0, st.duration, st.dt)
+    G, pb = problem(labels, widths / rho1, st.t0, n * st.dt, st.dt)
     p = np.sqrt(np.diag(design.real_covariance(widths)))  # theta widths, r h / M
 
-    grid = design.TimeGrid(st.t0, st.duration, st.dt)
-    i0 = int(round((grid.times[0] - strain.t[0]) / (strain.t[1] - strain.t[0])))
-    if not np.allclose(strain.t[i0:i0 + len(grid.times)], grid.times):
-        raise ValueError("the analysis window is not on the strain's time grid")
-    h = strain.observed(st.iota, st.phi)[i0:i0 + len(grid.times)]
+    h = strain.observed(st.iota, st.phi)[i0:i0 + n]
     d_h = np.concatenate([(complex(*det.pattern(*st.sky)) * h).real for det in net])
     y_h = detection.whiten(pb.L, d_h)
     c_h = pb.U.T @ y_h
@@ -253,7 +271,7 @@ def inject(strain: Strain, network="ET-D", prior="pn", settings=Settings(), rhos
     out = {k: np.array(v) for k, v in acc.items()}
     return dict(out, name=strain.name, q=strain.binary.q, chi1=strain.binary.chi1, chi2=strain.binary.chi2,
                 chi_f=strain.chi_f, rho1=rho1, rhos=np.array(rhos, float), labels=np.array([str(x) for x in labels]),
-                resid_frac=1 - np.sum(c_h ** 2) / np.sum(y_h ** 2))
+                n_samples=n, resid_frac=1 - np.sum(c_h ** 2) / np.sum(y_h ** 2))
 
 
 def detections(run: dict, exclude=("200",)) -> dict:
