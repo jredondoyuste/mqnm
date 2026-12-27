@@ -5,7 +5,8 @@ A detector is one text file, two columns (frequency in Hz, ASD in 1/sqrt(Hz)) wi
 
     # name: A+              (default: the file stem)
     # quantity: asd         (or psd)
-    # f_low: 10             (Hz; the noise below is held at S(f_low))
+    # f_low: 10             (Hz)
+    # sample_rate: 16384    (Hz; optional ceiling for the strain channel)
     # arm_angle: 90         (degrees; 60 for a triangle)
     # rotations: 0, 0       (degrees; one co-located interferometer per entry, independent noise)
     # source: ...
@@ -28,6 +29,7 @@ from .units import seconds_per_mass
 PSD_DIR = Path(__file__).parent / "psds"
 FFT_RESOLUTION = 64   # frequency step at most f_low / 64, to resolve the steep PSD just above f_low
 N_FFT_MAX = 1 << 23   # largest FFT; it binds only for LISA sources below about 4e4 Msun
+NYQUIST_FRACTION = 0.8  # scipy.signal.decimate: order-8 Chebyshev I, 0.05 dB ripple, last 20% for roll-off
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,8 @@ class Detector:
     f_low: float
     arm_angle: float = 90.0  # degrees
     rotation: float = 0.0    # degrees, in-plane
+    sample_rate: float = np.inf  # Hz; use the analysis grid alone if unspecified
+    f_high: float = np.inf       # Hz; last tabulated frequency or upper science-band limit
 
     def pattern(self, theta: float, phi: float, psi: float) -> tuple[float, float]:
         """(F_+, F_x) for a source at (theta, phi) in the detector frame, polarization angle psi."""
@@ -50,19 +54,34 @@ class Detector:
         return float(np.sum(D * (np.outer(x, x) - np.outer(y, y)))), float(np.sum(D * (np.outer(x, y) + np.outer(y, x))))
 
     def noise_covariance(self, n: int, dt: float, m_f_det: float) -> np.ndarray:
-        return noise_covariance(self.psd, self.f_low, n, dt, m_f_det)
+        return noise_covariance(self.psd, self.f_low, n, dt, m_f_det, self.sample_rate, self.f_high)
+
+
+def patch_psd(psd, f, f_low, f_high):
+    """pyRing convention: use the inclusive in-band maximum and patch both endpoints."""
+    band = (f >= f_low) & (f <= f_high)
+    inside = (f > f_low) & (f < f_high)
+    if not np.any(inside):
+        raise ValueError(f"No frequency bins inside the trusted PSD band ({f_low}, {f_high}) Hz")
+    values = psd(f[band])
+    patched = np.empty_like(f, dtype=float)
+    patched[band] = values
+    patched[~inside] = 10.0 * np.max(values)
+    return patched
 
 
 @lru_cache(maxsize=16)
-def noise_covariance(psd, f_low: float, n: int, dt: float, m_f_det: float) -> np.ndarray:
-    """The Toeplitz covariance of n samples at spacing dt (in M_f): the autocovariance C(tau) = int S(max(f, f_low))
-    cos(2 pi f tau) df, the inverse FFT of the PSD, cut to the window. Cached, because the interferometers of a network
-    and the sources at one m_f_det share it: do not modify the result."""
+def noise_covariance(psd, f_low: float, n: int, dt: float, m_f_det: float, sample_rate=np.inf,
+                     f_high=np.inf) -> np.ndarray:
+    """Toeplitz covariance from the patched one-sided PSD. The assumed anti-alias low-pass sets the usable
+    band only. No filter is applied to the signal. Cached across interferometers and sources sharing the grid."""
     dt_s = dt * seconds_per_mass(m_f_det)
     n_min = max(8 * n, int(FFT_RESOLUTION / (f_low * dt_s)))
     n_fft = min(1 << (n_min - 1).bit_length(), max(N_FFT_MAX, 8 * n))
     f = np.fft.rfftfreq(n_fft, dt_s)
-    return toeplitz(np.fft.irfft(psd(np.maximum(f, f_low)), n_fft)[:n] / (2 * dt_s))
+    nyquist = 0.5 * min(sample_rate, 1 / dt_s)
+    power = patch_psd(psd, f, f_low, min(f_high, NYQUIST_FRACTION * nyquist))
+    return toeplitz(np.fft.irfft(power, n_fft)[:n] / (2 * dt_s))
 
 
 def table_psd(f_tab, asd_tab) -> Callable:
@@ -93,7 +112,8 @@ def lisa_psd(f):
     return p_n * (1 + 0.6 * (f / f_star) ** 2) + 3 / 20 * s_c
 
 
-ANALYTIC = {"LISA": dict(psd=lisa_psd, f_low=1e-4, arm_angle=60.0, rotations=(0.0, 45.0))}
+ANALYTIC = {"LISA": dict(psd=lisa_psd, f_low=1e-4, arm_angle=60.0, rotations=(0.0, 45.0),
+                         sample_rate=4.0, f_high=1.0)}
 
 
 def read(path) -> list[Detector]:
@@ -113,8 +133,10 @@ def _read(path, mtime) -> tuple[Detector, ...]:
     asd = np.sqrt(a) if head.get("quantity", "asd") == "psd" else a
     rotations = [float(r) for r in head.get("rotations", "0").split(",")]
     psd = table_psd(f, asd)
-    return tuple(Detector(head.get("name", Path(path).stem), psd, float(head.get("f_low", f[0])),
-                          float(head.get("arm_angle", 90)), r) for r in rotations)
+    f_low = max(float(head.get("f_low", f[0])), f[0])
+    rate = float(head.get("sample_rate", np.inf))
+    return tuple(Detector(head.get("name", Path(path).stem), psd, f_low, float(head.get("arm_angle", 90)), r,
+                          rate, f[-1]) for r in rotations)
 
 
 def available() -> dict:
@@ -139,7 +161,8 @@ def network(*names) -> tuple[Detector, ...]:
             out += read(name)
         elif name in ANALYTIC:
             spec = dict(ANALYTIC[name])
-            out += [Detector(name, spec["psd"], spec["f_low"], spec["arm_angle"], r) for r in spec["rotations"]]
+            rotations = spec.pop("rotations")
+            out += [Detector(name, rotation=r, **spec) for r in rotations]
         else:
             out += read(available()[name])
     return tuple(out)

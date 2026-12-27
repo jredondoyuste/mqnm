@@ -1,4 +1,5 @@
 # name: A+
+# sample_rate: 16384
 # f_low: 10
 # rotations: 0, 0
 # source: LIGO A+ design (gwfast); H and L as two co-located interferometers

@@ -1,3 +1,4 @@
+# sample_rate: 16384
 # f_low: 20
 # rotations: 0, 0
 # source: LIGO O3 H/L harmonic mean (GWTC-4 reference PSDs), two co-located interferometers

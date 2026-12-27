@@ -1,3 +1,4 @@
+# sample_rate: 16384
 # f_low: 3
 # arm_angle: 60
 # rotations: 0, 120, 240

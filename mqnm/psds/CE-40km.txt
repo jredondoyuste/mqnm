@@ -1,3 +1,4 @@
+# sample_rate: 16384
 # f_low: 5
 # source: Cosmic Explorer 40 km (gwfast ce_strain)
 5.000000000000000888e+00 7.293870024702440933e-24

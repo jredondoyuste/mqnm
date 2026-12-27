@@ -115,6 +115,20 @@ def test_detector_files(tmp_path):
     assert len(network("ET-D")) == 3
 
 
+def test_patched_covariance():
+    from mqnm.detectors import Detector
+    from mqnm.units import MSUN_SECONDS
+
+    # A 16 Hz grid, a 10 Hz detector and a noise curve ending at 7 Hz give a 4 Hz patch.
+    det = Detector("test", lambda f: 1 + f, f_low=1, sample_rate=10, f_high=7)
+    f = np.fft.rfftfreq(1024, 1 / 16)
+    expected = np.where((f > 1) & (f < 4), 1 + f, 50.0)
+    cov = det.noise_covariance(8, 1 / 16, 1 / MSUN_SECONDS)
+    np.testing.assert_allclose(cov[0], 8 * np.fft.irfft(expected)[:8])
+    with pytest.raises(ValueError, match="trusted PSD band"):
+        det.noise_covariance(8, 0.5, 1 / MSUN_SECONDS)
+
+
 def test_population_counting():
     from scipy.stats import poisson
     from mqnm import population as P

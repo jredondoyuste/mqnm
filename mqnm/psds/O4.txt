@@ -1,3 +1,4 @@
+# sample_rate: 16384
 # f_low: 10
 # rotations: 0, 0
 # source: Advanced LIGO O4 high (gwfast), two co-located interferometers
