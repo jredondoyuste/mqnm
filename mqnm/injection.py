@@ -18,7 +18,7 @@ z^2 = sum_j lambda_j chi^2_1, so Pr(ln B <= b) is exact (`cdf_lnB`); prior draws
 
 NR strain. SXS runs are read with the `sxs` package (optional dependency `mqnm[nr]`): t = 0 at the peak of |h_22|,
 times in M_f, amplitudes r h / M (M the initial total mass), m > 0 harmonics with l <= 8; m < 0 follow by equatorial
-symmetry. A local cache keeps one .npz per run. `SXS_RUNS` is the paper's list (data/nr/), `select_sxs` rebuilds it.
+symmetry. A local cache keeps one .npz per run. `SXS_RUNS` is the default list (data/nr/), `select_sxs` rebuilds it.
 
 NR amplitudes (paper App. A, Fig. 8). `jaxqualin` reads the QNM amplitudes that jaxqualin fits to 516 SXS runs (Cheung et
 al., arXiv:2310.04489; data/jaxqualin/), at the peak of |h_22|, in r h / M; `coverage` gives, per mode, the fraction of
@@ -99,7 +99,7 @@ def sxs_runs(path=SXS_RUNS) -> list[dict]:
 
 def select_sxs(extra=(180,)) -> list[dict]:
     """Every aligned-spin, quasi-circular BBH of the SXS catalogue: not deprecated, |chi_perp| < 1e-3 for both bodies,
-    reference eccentricity < 0.01 or not given, chi_f >= 0; plus the runs in `extra` (SXS:BBH:0180, deprecated)."""
+    measured reference eccentricity < 0.01, chi_f >= 0; plus the runs in `extra` (SXS:BBH:0180, deprecated)."""
     import pandas as pd
     import sxs
     df = sxs.Simulations.load(tag=SXS_TAG).dataframe.BBH
@@ -109,7 +109,7 @@ def select_sxs(extra=(180,)) -> list[dict]:
         return pd.to_numeric(df[c], errors="coerce")
     e = num("reference_eccentricity")
     sel = ((num("reference_chi1_perp").abs() < 1e-3) & (num("reference_chi2_perp").abs() < 1e-3)
-           & ((e < 1e-2) | e.isna()) & (num("remnant_dimensionless_spin_z") >= 0)
+           & (e < 1e-2) & (num("remnant_dimensionless_spin_z") >= 0)
            & num("reference_mass_ratio").notna())
     sel = sel & ~df["deprecated"].fillna(False).astype(bool) | df.index.isin([f"SXS:BBH:{n:04d}" for n in extra])
     return [dict(sxs=str(name).split(":")[-1].split("v")[0], q=num("reference_mass_ratio")[name],

@@ -1,6 +1,7 @@
 """Figure 11: the forecast against NR injections.
 
-Every aligned-spin, quasi-circular binary of the SXS catalogue v3.0.0 (593 runs) is injected into ET-D at seven values
+The archived figure uses 593 SXS v3.0.0 runs. The current selection retains 570 with measured eccentricity < 0.01.
+Each aligned-spin, quasi-circular binary is injected into ET-D at seven values
 of rho_220. (a, b): the fraction of runs in which a mode is detected, by the forecast (solid: E_d[ln B] >= 3) and on
 the injected NR strain (dashed: the realized ln B >= 3, averaged over 20 noise draws). (c): detected modes per run,
 mean and 16-84% range over the runs. The 200 is left out: NR h_20 depends on how the waveform is extracted.
